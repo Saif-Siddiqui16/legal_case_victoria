@@ -940,21 +940,87 @@ const remove = async (id, user) => {
     throw err;
   }
   const matterId = parseInt(id, 10);
-  await prisma.$transaction([
-    prisma.matterStatusHistory.deleteMany({ where: { matter_id: matterId } }),
-    prisma.document.deleteMany({ where: { matter_id: matterId } }),
-    prisma.communication.deleteMany({ where: { matter_id: matterId } }),
-    prisma.invoice.deleteMany({ where: { matter_id: matterId } }),
-    prisma.draft.deleteMany({ where: { matter_id: matterId } }),
-    prisma.activity.deleteMany({ where: { matter_id: matterId } }),
-    prisma.timeEntry.deleteMany({ where: { matter_id: matterId } }),
-    prisma.calendarEvent.deleteMany({ where: { matter_id: matterId } }),
-    prisma.folder.deleteMany({ where: { matter_id: matterId } }),
-    prisma.trustTransaction.deleteMany({ where: { matter_id: matterId } }),
-    prisma.task.deleteMany({ where: { matter_id: matterId } }),
-    prisma.matterCustomFieldValue.deleteMany({ where: { matter_id: matterId } }),
-    prisma.matter.delete({ where: { id: matterId } })
-  ]);
+  if (!Number.isFinite(matterId)) {
+    const err = new Error('Invalid matter ID');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existing = await prisma.matter.findUnique({ where: { id: matterId }, select: { id: true } });
+  if (!existing) {
+    const err = new Error('Matter not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // Unlink many-to-many matter parties join records
+    await tx.matter.update({
+      where: { id: matterId },
+      data: { parties: { set: [] } }
+    });
+
+    // Delete payments and invoice items before invoices
+    const invoices = await tx.invoice.findMany({
+      where: { matter_id: matterId },
+      select: { id: true }
+    });
+    const invoiceIds = invoices.map((inv) => inv.id);
+    if (invoiceIds.length > 0) {
+      await tx.payment.deleteMany({ where: { invoice_id: { in: invoiceIds } } });
+      await tx.invoiceItem.deleteMany({ where: { invoice_id: { in: invoiceIds } } });
+    }
+    await tx.payment.deleteMany({ where: { matter_id: matterId } });
+    await tx.invoice.deleteMany({ where: { matter_id: matterId } });
+
+    // Delete signatures and signature requests before drafts
+    const drafts = await tx.draft.findMany({
+      where: { matter_id: matterId },
+      select: { id: true }
+    });
+    const draftIds = drafts.map((d) => d.id);
+    if (draftIds.length > 0) {
+      await tx.signature.deleteMany({ where: { draft_id: { in: draftIds } } });
+      await tx.signatureRequest.deleteMany({ where: { draft_id: { in: draftIds } } });
+      await tx.draft.deleteMany({ where: { id: { in: draftIds } } });
+    }
+
+    // Delete event attendees before calendar events
+    const calEvents = await tx.calendarEvent.findMany({
+      where: { matter_id: matterId },
+      select: { id: true }
+    });
+    const eventIds = calEvents.map((e) => e.id);
+    if (eventIds.length > 0) {
+      await tx.eventAttendee.deleteMany({ where: { event_id: { in: eventIds } } });
+      await tx.calendarEvent.deleteMany({ where: { id: { in: eventIds } } });
+    }
+
+    // Break self-referential thread links before deleting communications
+    await tx.communication.updateMany({
+      where: { matter_id: matterId, parent_id: { not: null } },
+      data: { parent_id: null }
+    });
+    await tx.communication.deleteMany({ where: { matter_id: matterId } });
+
+    await tx.document.deleteMany({ where: { matter_id: matterId } });
+    await tx.folder.deleteMany({ where: { matter_id: matterId } });
+    await tx.matterStatusHistory.deleteMany({ where: { matter_id: matterId } });
+    await tx.activity.deleteMany({ where: { matter_id: matterId } });
+    await tx.timeEntry.deleteMany({ where: { matter_id: matterId } });
+    await tx.trustTransaction.deleteMany({ where: { matter_id: matterId } });
+    await tx.task.deleteMany({ where: { matter_id: matterId } });
+    await tx.matterCustomFieldValue.deleteMany({ where: { matter_id: matterId } });
+    await tx.generatedForm.deleteMany({ where: { matter_id: matterId } });
+    await tx.expense.deleteMany({ where: { matter_id: matterId } });
+    await tx.matterCommunication.deleteMany({ where: { matter_id: matterId } });
+    await tx.eSignatureRequest.deleteMany({ where: { matter_id: matterId } });
+    await tx.physicalMailDispatch.deleteMany({ where: { matter_id: matterId } });
+    await tx.courtEFilingSubmission.deleteMany({ where: { matter_id: matterId } });
+
+    await tx.matter.delete({ where: { id: matterId } });
+  });
+
   return { success: true };
 };
 
