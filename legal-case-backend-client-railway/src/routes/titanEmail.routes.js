@@ -2,8 +2,10 @@ const express = require('express');
 const router = express.Router();
 const titanEmailController = require('../controllers/titanEmail.controller');
 const { protect } = require('../middlewares/auth.middleware');
+const { authorize } = require('../middlewares/role.middleware');
 
 router.use(protect);
+router.use(authorize('admin', 'lawyer')); // staff only
 
 router.post('/sync', titanEmailController.syncAccount);
 router.get('/verify', titanEmailController.verifyConnection);

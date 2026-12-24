@@ -2,8 +2,10 @@ const express = require('express');
 const router = express.Router();
 const controller = require('./court-forms.controller');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
 
 router.use(protect);
+router.use(authorize('admin', 'lawyer')); // staff only
 
 const multer = require('multer');
 const path = require('path');

@@ -2,28 +2,31 @@ const express = require('express');
 const router = express.Router();
 const calendarController = require('./calendar.controller');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
 
-router.get('/', protect, calendarController.getEvents);
-router.post('/', protect, calendarController.addEvent);
-router.put('/:id/acknowledge', protect, calendarController.acknowledgeEvent);
+const staff = authorize('admin', 'lawyer');
 
-router.get('/categories', protect, calendarController.getCategories);
-router.post('/categories', protect, calendarController.createCategory);
-router.put('/categories/:id', protect, calendarController.updateCategory);
-router.delete('/categories/:id', protect, calendarController.deleteCategory);
+router.get('/', protect, staff, calendarController.getEvents);
+router.post('/', protect, staff, calendarController.addEvent);
+router.put('/:id/acknowledge', protect, staff, calendarController.acknowledgeEvent);
 
-router.get('/outlook/connect', protect, calendarController.connectOutlook);
+router.get('/categories', protect, staff, calendarController.getCategories);
+router.post('/categories', protect, staff, calendarController.createCategory);
+router.put('/categories/:id', protect, staff, calendarController.updateCategory);
+router.delete('/categories/:id', protect, staff, calendarController.deleteCategory);
+
+router.get('/outlook/connect', protect, staff, calendarController.connectOutlook);
 router.get('/outlook/callback', calendarController.callbackOutlook);
-router.post('/outlook/disconnect', protect, calendarController.disconnectOutlook);
-router.get('/outlook/status', protect, calendarController.getStatusOutlook);
+router.post('/outlook/disconnect', protect, staff, calendarController.disconnectOutlook);
+router.get('/outlook/status', protect, staff, calendarController.getStatusOutlook);
 
 router.get('/feed.ics', calendarController.getIcsFeed);
-router.get('/titan/status', protect, calendarController.getTitanCalendarStatus);
-router.get('/titan/verify', protect, calendarController.verifyTitanCalDav);
-router.post('/titan/sync', protect, calendarController.syncTitanCalendar);
+router.get('/titan/status', protect, staff, calendarController.getTitanCalendarStatus);
+router.get('/titan/verify', protect, staff, calendarController.verifyTitanCalDav);
+router.post('/titan/sync', protect, staff, calendarController.syncTitanCalendar);
 
-router.put('/:id', protect, calendarController.updateEvent);
-router.delete('/:id', protect, calendarController.deleteEvent);
+router.put('/:id', protect, staff, calendarController.updateEvent);
+router.delete('/:id', protect, staff, calendarController.deleteEvent);
 
 
 module.exports = router;

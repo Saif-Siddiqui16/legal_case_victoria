@@ -1,6 +1,7 @@
 const prisma = require('../../config/db');
 const bcrypt = require('bcryptjs');
 const sessionService = require('./session.service');
+const { assertStrongPassword } = require('../../utils/password');
 
 const login = async (credentials, meta = {}) => {
   const email = (credentials?.email || '').trim().toLowerCase();
@@ -64,6 +65,8 @@ const register = async (userData, meta = {}) => {
     throw error;
   }
 
+  assertStrongPassword(password);
+
   const salt = await bcrypt.genSalt(10);
   const password_hash = await bcrypt.hash(password, salt);
 
@@ -105,11 +108,7 @@ const changePassword = async (userId, currentPassword, newPassword, keepRefreshT
   }
 
   // Validate new password
-  if (newPassword.length < 4) {
-    const error = new Error('New password must be at least 4 characters long');
-    error.statusCode = 400;
-    throw error;
-  }
+  assertStrongPassword(newPassword);
 
   if (currentPassword === newPassword) {
     const error = new Error('New password cannot be the same as the current password');

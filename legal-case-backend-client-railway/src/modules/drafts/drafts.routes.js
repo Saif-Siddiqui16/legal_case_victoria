@@ -2,12 +2,14 @@ const express = require('express');
 const router = express.Router();
 const controller = require('./drafts.controller');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
 
 // Public routes for E-Sign
 router.get('/signature-request/:token', controller.getSignatureRequest);
 router.post('/signature-request/:token/sign', controller.completeSignature);
 
 router.use(protect);
+router.use(authorize('admin', 'lawyer')); // staff only
 
 router.get('/', controller.getAll);
 router.get('/:id', controller.getById);

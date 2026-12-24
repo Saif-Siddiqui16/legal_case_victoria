@@ -279,7 +279,8 @@ export default function Topbar({ sidebarOpen, onToggleSidebar, role, onLogout, o
       </div>
 
       <div className="flex items-center gap-3 ml-auto">
-        {/* Legal AI Specialist Button (LexisNexis & Claude Standards) */}
+        {/* Legal AI Specialist Button (LexisNexis & Claude Standards) - staff only */}
+        {role !== 'client' && (<>
         <button
           onClick={() => {
             setShowAIChat(!showAIChat);
@@ -322,6 +323,7 @@ export default function Topbar({ sidebarOpen, onToggleSidebar, role, onLogout, o
           </div>
           <span className="text-[10px] font-bold tracking-tight mt-0.5 leading-none">Team Chat</span>
         </button>
+        </>)}
 
         {/* Notifications */}
         <div className="relative">
@@ -434,6 +436,8 @@ export default function Topbar({ sidebarOpen, onToggleSidebar, role, onLogout, o
         <div className="fixed inset-0 z-[65]" onClick={() => { setShowNotifs(false); setShowProfile(false); }} />
       )}
 
+      {/* Legal AI + Team Chat drawers - staff only */}
+      {role !== 'client' && (<>
       {/* Legal AI Specialist Drawer */}
       <LegalAIChatDrawer
         isOpen={showAIChat}
@@ -450,6 +454,7 @@ export default function Topbar({ sidebarOpen, onToggleSidebar, role, onLogout, o
         user={user}
         toast={toast}
       />
+      </>)}
 
       {/* Clear Notifications Confirmation Modal */}
       {showClearConfirmModal && (

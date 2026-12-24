@@ -2,6 +2,8 @@ const { verifyToken } = require('../utils/jwt');
 const { sendResponse } = require('../utils/response');
 const prisma = require('../config/db');
 
+const ROLE_PRIORITY = ['admin', 'lawyer', 'client'];
+
 const protect = async (req, res, next) => {
   let token;
 
@@ -12,9 +14,8 @@ const protect = async (req, res, next) => {
     token = req.headers.authorization.split(' ')[1];
   } else if (req.cookies && req.cookies.token) {
     token = req.cookies.token;
-  } else if (req.query && req.query.token) {
-    token = req.query.token;
   }
+  // Tokens in the URL (?token=) are intentionally NOT accepted: they leak into logs and history.
 
   if (!token) {
     return res.status(401).json(sendResponse(false, 'Not authorized to access this route'));
@@ -45,6 +46,12 @@ const protect = async (req, res, next) => {
 
     // Attach mapped roles or fallback
     req.user.roles = req.user.roles?.length > 0 ? req.user.roles.map(r => r.role) : [req.user.role];
+
+    // Single source of truth for permissions: the `roles` list. Services read `req.user.role`,
+    // so set it to the highest-privilege role the user actually holds (admin > lawyer > client).
+    // This keeps authorize() (uses roles) and every `user.role === ...` check in agreement.
+    const effectiveRole = ROLE_PRIORITY.find((r) => req.user.roles.includes(r));
+    if (effectiveRole) req.user.role = effectiveRole;
 
     next();
   } catch (err) {

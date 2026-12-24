@@ -2,6 +2,7 @@ const prisma = require('../../config/db');
 const notificationsService = require('../notifications/notifications.service');
 const bcrypt = require('bcryptjs');
 const sessionService = require('../auth/session.service');
+const { assertStrongPassword } = require('../../utils/password');
 
 // Ending sessions must never block the admin action itself (e.g. before the migration is applied).
 const revokeSessions = async (userId) => {
@@ -47,6 +48,7 @@ const getById = async (id) => {
 };
 
 const create = async (data) => {
+  assertStrongPassword(data.password);
   const salt = await bcrypt.genSalt(10);
   data.password_hash = await bcrypt.hash(data.password, salt);
   delete data.password;
@@ -112,6 +114,7 @@ const create = async (data) => {
 const update = async (id, data) => {
   const endSessions = Boolean(data.password) || data.is_active === false;
   if (data.password) {
+    assertStrongPassword(data.password);
     const salt = await bcrypt.genSalt(10);
     data.password_hash = await bcrypt.hash(data.password, salt);
     delete data.password;
@@ -171,11 +174,7 @@ const update = async (id, data) => {
 };
 
 const resetPassword = async (id, newPassword) => {
-  if (!newPassword || newPassword.length < 4) {
-    const error = new Error('Password must be at least 4 characters');
-    error.statusCode = 400;
-    throw error;
-  }
+  assertStrongPassword(newPassword);
   const salt = await bcrypt.genSalt(10);
   const password_hash = await bcrypt.hash(newPassword, salt);
   await prisma.user.update({

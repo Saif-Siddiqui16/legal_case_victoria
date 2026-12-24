@@ -1,6 +1,7 @@
 const prisma = require('../../config/db');
 const bcrypt = require('bcryptjs');
 const { findDuplicateContact } = require('../contacts/contacts.service');
+const { assertStrongPassword } = require('../../utils/password');
 
 const getAll = async (query, user) => {
   const { page = 1, limit = 10 } = query;
@@ -87,6 +88,7 @@ const create = async (data, user) => {
   if (!targetUser) {
     // 2. Create new user with provided password or secure random temporary password
     const crypto = require('crypto');
+    if (password) assertStrongPassword(password);
     const tempPass = password || crypto.randomBytes(16).toString('hex');
     const salt = await bcrypt.genSalt(10);
     const password_hash = await bcrypt.hash(tempPass, salt);
@@ -171,14 +173,12 @@ const update = async (id, data, user) => {
 
 const isAuthorizedToDelete = (user) => {
   if (!user) return false;
-  const role = (user.role || '').toLowerCase();
-  const email = (user.email || '').toLowerCase();
-  return role === 'admin' || email.includes('kathleen');
+  return (user.roles || [user.role]).includes('admin');
 };
 
 const remove = async (id, user) => {
   if (!isAuthorizedToDelete(user)) {
-    const err = new Error('Forbidden: Only Firm Owner/Admin or Kathleen are authorized to hard-delete records.');
+    const err = new Error('Forbidden: Only an Admin is authorized to permanently delete records.');
     err.statusCode = 403;
     throw err;
   }

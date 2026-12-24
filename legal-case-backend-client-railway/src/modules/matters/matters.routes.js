@@ -2,11 +2,20 @@ const express = require('express');
 const router = express.Router();
 const controller = require('./matters.controller');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
+
+const staff = authorize('admin', 'lawyer');
 
 router.use(protect);
 
+// Clients may only read their own matters (service filters by ownership)
 router.get('/', controller.getAll);
 router.get('/:id', controller.getById);
+router.get('/:id/timeline', controller.getMatterTimeline);
+
+// Everything below is staff only
+router.use(staff);
+
 router.post('/', controller.create);
 router.put('/:id', controller.update);
 router.delete('/:id', controller.remove);
@@ -72,7 +81,6 @@ router.post('/:id/police/bulk-update', controller.bulkUpdatePolice);
 router.get('/:id/police/export', controller.exportMatterPolice);
 router.post('/:id/police/import', controller.importMatterPolice);
 // ─── Timeline Routes ───────────────────────────────────────────
-router.get('/:id/timeline', controller.getMatterTimeline);
 router.post('/:id/timeline', controller.addMatterTimelineEvent);
 router.put('/:id/timeline/:eventId', controller.updateMatterTimelineEvent);
 router.delete('/:id/timeline/:eventId', controller.deleteMatterTimelineEvent);

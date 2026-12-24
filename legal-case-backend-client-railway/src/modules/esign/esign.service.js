@@ -200,7 +200,7 @@ exports.verifyWebhookSignature = (req, provider = 'digisigner') => {
   if (!signatureHeader) return false;
 
   const providedSig = String(signatureHeader).replace(/^sha256=/i, '').trim();
-  const payloadString = JSON.stringify(req.body || {});
+  const payloadString = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body || {});
   const expectedSig = crypto
     .createHmac('sha256', secret)
     .update(payloadString)

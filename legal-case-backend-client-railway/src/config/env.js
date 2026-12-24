@@ -9,6 +9,14 @@ const toInt = (value, fallback) => {
 
 const NODE_ENV = process.env.NODE_ENV || 'development';
 
+// Fail fast: without a signing secret every login/token check would fail at runtime in confusing ways.
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET is not set. Add a long random value (32+ characters) to the environment before starting the server.');
+}
+if (process.env.JWT_SECRET.length < 32) {
+  console.warn('[Security Warning] JWT_SECRET is shorter than 32 characters. Use a longer random value.');
+}
+
 module.exports = {
   PORT: process.env.PORT || 5000,
   NODE_ENV,

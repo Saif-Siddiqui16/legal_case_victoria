@@ -357,35 +357,68 @@ const remove = async (id, user) => {
 };
 
 const crypto = require('crypto');
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || '12345678901234567890123456789012'; // 32 chars
 const IV_LENGTH = 16;
+
+// Records saved before ENCRYPTION_KEY was configured were encrypted with this key, which used to be
+// hard-coded in the source (so it is public). It is kept ONLY so those old records can still be read.
+const LEGACY_KEY = '12345678901234567890123456789012';
+const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY || null;
+// New records are tagged so we always know which key to use when decrypting them.
+const KEY_TAG = 'v2:';
+
+if (!ENCRYPTION_KEY) {
+  console.error('[Security Warning] ENCRYPTION_KEY is not set. Sensitive contact fields (SSN / ID numbers) are protected with a publicly known key. Set a random 32+ character ENCRYPTION_KEY in the environment.');
+} else if (ENCRYPTION_KEY.length < 32) {
+  console.warn('[Security Warning] ENCRYPTION_KEY is shorter than 32 characters. Use a longer random value.');
+}
+
+const toKeyBuffer = (key) => Buffer.from(key.padEnd(32).slice(0, 32));
 
 const encryptSensitiveValue = (text) => {
   if (!text) return text;
+  // Never fall back to storing plain text: if encryption fails the save must fail.
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const cipher = crypto.createCipheriv('aes-256-cbc', toKeyBuffer(ENCRYPTION_KEY || LEGACY_KEY), iv);
+  let encrypted = cipher.update(String(text));
+  encrypted = Buffer.concat([encrypted, cipher.final()]);
+  const payload = iv.toString('hex') + ':' + encrypted.toString('hex');
+  return ENCRYPTION_KEY ? KEY_TAG + payload : payload;
+};
+
+// A wrong key can (rarely) "decrypt" to garbage without an error, so also check it looks like text.
+const looksLikeText = (value) => !value.includes('\uFFFD') && /^[\x09\x0A\x0D\x20-\x7E\u00A0-\uFFFF]*$/.test(value);
+
+const tryDecrypt = (payload, key) => {
   try {
-    const iv = crypto.randomBytes(IV_LENGTH);
-    const cipher = crypto.createCipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY.padEnd(32).slice(0, 32)), iv);
-    let encrypted = cipher.update(String(text));
-    encrypted = Buffer.concat([encrypted, cipher.final()]);
-    return iv.toString('hex') + ':' + encrypted.toString('hex');
-  } catch(e) {
-    return text;
+    const parts = payload.split(':');
+    const iv = Buffer.from(parts.shift(), 'hex');
+    if (iv.length !== IV_LENGTH) return null;
+    const encryptedText = Buffer.from(parts.join(':'), 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-cbc', toKeyBuffer(key), iv);
+    let decrypted = decipher.update(encryptedText);
+    decrypted = Buffer.concat([decrypted, decipher.final()]);
+    const result = decrypted.toString();
+    return looksLikeText(result) ? result : null;
+  } catch (e) {
+    return null;
   }
 };
 
 const decryptSensitiveValue = (text) => {
   if (!text || !text.includes(':')) return text;
-  try {
-    const textParts = text.split(':');
-    const iv = Buffer.from(textParts.shift(), 'hex');
-    const encryptedText = Buffer.from(textParts.join(':'), 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY.padEnd(32).slice(0, 32)), iv);
-    let decrypted = decipher.update(encryptedText);
-    decrypted = Buffer.concat([decrypted, decipher.final()]);
-    return decrypted.toString();
-  } catch(e) {
-    return text;
+
+  if (text.startsWith(KEY_TAG)) {
+    const result = ENCRYPTION_KEY ? tryDecrypt(text.slice(KEY_TAG.length), ENCRYPTION_KEY) : null;
+    return result === null ? text : result;
   }
+
+  // Older, untagged records: the public legacy key first, then the configured key.
+  const keys = ENCRYPTION_KEY ? [LEGACY_KEY, ENCRYPTION_KEY] : [LEGACY_KEY];
+  for (const key of keys) {
+    const result = tryDecrypt(text, key);
+    if (result !== null) return result;
+  }
+  return text;
 };
 
 const revealSensitiveField = async (id, fieldName = 'government_id', user) => {

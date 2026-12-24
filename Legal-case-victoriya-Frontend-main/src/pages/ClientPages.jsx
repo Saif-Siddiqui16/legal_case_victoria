@@ -1206,8 +1206,8 @@ export function ClientProfilePage({ toast }) {
     if (newPassword !== confirmPassword) {
       return toast('Security confirmation mismatch.', 'error');
     }
-    if (newPassword.length < 4) {
-      return toast('Credential density too low (min 4 chars).', 'error');
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      return toast('Password must be at least 8 characters and include a letter and a number.', 'error');
     }
     if (currentPassword === newPassword) {
       return toast('New password cannot be the same as the current password', 'error');

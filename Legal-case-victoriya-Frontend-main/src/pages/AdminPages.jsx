@@ -26,9 +26,9 @@ function canDeleteRecord(user) {
     }
   }
   if (!u) return false;
-  const role = (u.role || '').toLowerCase();
-  const email = (u.email || '').toLowerCase();
-  return role === 'admin' || email.includes('kathleen');
+  // Same rule as the server: only users holding the admin role can permanently delete.
+  const roles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : [u.role];
+  return roles.map((r) => String(r || '').toLowerCase()).includes('admin');
 }
 
 function parseBodyAttachments(bodyText) {

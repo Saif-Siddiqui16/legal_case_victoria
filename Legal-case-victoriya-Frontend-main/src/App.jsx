@@ -3156,11 +3156,14 @@ async function defaultModalSubmit(type, modalData, values, { role, user, toast, 
           ? (values.custom_specialty || '').trim()
           : (values.specialty || null);
 
+        if (!values.password || values.password.length < 8 || !/[A-Za-z]/.test(values.password) || !/[0-9]/.test(values.password)) {
+          throw new Error('Password must be at least 8 characters and include a letter and a number.');
+        }
         await api.users.create({
           full_name: fullName,
           email: values.email,
           role: role,
-          password: values.password || '1234',
+          password: values.password,
           practice_focus: specialtyVal,
         });
         toast(`${values.roleLabel} account created for ${fullName}`, 'success');
@@ -8457,7 +8460,7 @@ function AppModal({ type, data, onClose, toast, onSave, navigate, role, user, lo
           <p className="text-[11px] text-[#38bdf8] font-700 uppercase tracking-widest opacity-80">This will immediately overwrite the user's current password.</p>
         </div>
         <Field label="New Password" required>
-          <Input name="newPassword" type="password" placeholder="Enter new password" required minLength={4} />
+          <Input name="newPassword" type="password" placeholder="Enter new password (min 8 chars, letter + number)" required minLength={8} />
         </Field>
       </>,
       onSave: () => {},
@@ -10704,9 +10707,10 @@ export default function App() {
         api.clients.list({ limit: 500 }),
         api.matters.list({ limit: 500 }),
         (role === 'admin' || role === 'lawyer') ? api.users.list() : Promise.resolve({ data: [] }),
-        api.folders.list(),
+        // Folders / activities are staff-only on the server
+        (role === 'admin' || role === 'lawyer') ? api.folders.list() : Promise.resolve({ data: [] }),
         api.billing.listInvoices({ limit: 500 }),
-        api.activities.list({ limit: 500 })
+        (role === 'admin' || role === 'lawyer') ? api.activities.list({ limit: 500 }) : Promise.resolve({ data: [] })
       ]);
       const clients = Array.isArray(clRes?.data) ? clRes.data : [];
       const matters = Array.isArray(mtRes?.data) ? mtRes.data : [];

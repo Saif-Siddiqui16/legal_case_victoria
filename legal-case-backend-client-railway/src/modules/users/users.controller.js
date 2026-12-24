@@ -40,9 +40,6 @@ const update = async (req, res, next) => {
 const resetPassword = async (req, res, next) => {
   try {
     const { newPassword } = req.body;
-    if (!newPassword || newPassword.length < 4) {
-      return res.status(400).json(sendResponse(false, 'Password must be at least 4 characters'));
-    }
     await usersService.resetPassword(req.params.id, newPassword);
     res.status(200).json(sendResponse(true, 'Password reset successfully'));
   } catch (err) {
@@ -52,11 +49,9 @@ const resetPassword = async (req, res, next) => {
 
 const remove = async (req, res, next) => {
   try {
-    const role = (req.user?.role || '').toLowerCase();
-    const email = (req.user?.email || '').toLowerCase();
-    const isAuth = role === 'admin' || email.includes('kathleen');
+    const isAuth = (req.user?.roles || [req.user?.role]).includes('admin');
     if (!isAuth) {
-      return res.status(403).json(sendResponse(false, 'Forbidden: Only Firm Owner/Admin or Kathleen are authorized to hard-delete records.'));
+      return res.status(403).json(sendResponse(false, 'Forbidden: Only an Admin is authorized to permanently delete records.'));
     }
     const targetId = parseInt(req.params.id);
     if (req.user.id === targetId) {

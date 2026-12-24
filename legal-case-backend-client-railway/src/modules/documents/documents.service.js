@@ -298,11 +298,9 @@ const update = async (id, data, user) => {
 };
 
 const remove = async (id, user) => {
-  const role = (user?.role || '').toLowerCase();
-  const email = (user?.email || '').toLowerCase();
-  const isAuth = role === 'admin' || email.includes('kathleen');
+  const isAuth = (user?.roles || [user?.role]).includes('admin');
   if (!isAuth) {
-    const err = new Error('Forbidden: Only Firm Owner/Admin or Kathleen are authorized to hard-delete records.');
+    const err = new Error('Forbidden: Only an Admin is authorized to permanently delete records.');
     err.statusCode = 403;
     throw err;
   }

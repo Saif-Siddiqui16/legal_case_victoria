@@ -5,6 +5,9 @@ const multer = require('multer');
 const router = express.Router();
 const controller = require('./documents.controller');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
+
+const staff = authorize('admin', 'lawyer');
 
 const uploadsDir = path.resolve(process.cwd(), 'uploads', 'documents');
 fs.mkdirSync(uploadsDir, { recursive: true });
@@ -30,8 +33,10 @@ router.get('/', controller.getAll);
 router.get('/:id', controller.getById);
 router.get('/:id/download', controller.download);
 router.post('/', upload.single('file'), controller.create);
-router.post('/bulk', upload.array('files'), controller.createBulk);
-router.put('/:id', controller.update);
-router.delete('/:id', controller.remove);
+
+// Staff only
+router.post('/bulk', staff, upload.array('files'), controller.createBulk);
+router.put('/:id', staff, controller.update);
+router.delete('/:id', staff, controller.remove);
 
 module.exports = router;
