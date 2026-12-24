@@ -14,6 +14,7 @@ router.use(authorize('admin'));
 router.get('/', leadsController.getAll);
 router.get('/:id', leadsController.getById);
 router.post('/', leadsController.create);
+router.post('/bulk-delete', leadsController.bulkRemove);
 router.post('/:id/convert', leadsController.convertToClient);
 router.put('/:id', leadsController.update);
 router.delete('/:id', leadsController.remove);

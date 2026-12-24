@@ -341,6 +341,7 @@ export const leadsAPI = {
   create: (body) => request('/leads', { method: 'POST', body }),
   update: (id, body) => request(`/leads/${id}`, { method: 'PUT', body }),
   remove: (id) => request(`/leads/${id}`, { method: 'DELETE' }),
+  bulkRemove: (ids) => request('/leads/bulk-delete', { method: 'POST', body: { ids } }),
   convert: (id) => request(`/leads/${id}/convert`, { method: 'POST', body: {} }),
 };
 

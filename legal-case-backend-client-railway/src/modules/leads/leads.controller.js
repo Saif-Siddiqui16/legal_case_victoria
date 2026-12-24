@@ -64,6 +64,15 @@ const remove = async (req, res, next) => {
   }
 };
 
+const bulkRemove = async (req, res, next) => {
+  try {
+    const result = await leadsService.bulkRemove(req.body?.ids);
+    res.status(200).json(sendResponse(true, `${result.deletedCount} lead(s) deleted successfully`, result));
+  } catch (err) {
+    next(err);
+  }
+};
+
 const convertToClient = async (req, res, next) => {
   try {
     const client = await leadsService.convertToClient(req.params.id, req.user.id);
@@ -81,6 +90,7 @@ module.exports = {
   createPublicInquiry,
   update,
   remove,
+  bulkRemove,
   convertToClient,
 };
 

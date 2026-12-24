@@ -344,7 +344,7 @@ model Document {
 model LeadDocument {
   id            Int      @id @default(autoincrement())
   lead_id       Int
-  lead          Lead     @relation(fields: [lead_id], references: [id])
+  lead          Lead     @relation(fields: [lead_id], references: [id], onDelete: Cascade)
   file_name     String
   original_name String
   mime_type     String

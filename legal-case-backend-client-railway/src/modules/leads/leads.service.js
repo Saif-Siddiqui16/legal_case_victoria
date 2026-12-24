@@ -231,8 +231,83 @@ const update = async (id, data) => {
   return lead;
 };
 
+const cleanupLeadFiles = (leadDocs = []) => {
+  if (!leadDocs.length) return;
+  const fs = require('fs');
+  const path = require('path');
+  const uploadDir = path.resolve(__dirname, '../../../uploads/leads');
+
+  for (const doc of leadDocs) {
+    if (!doc?.file_name) continue;
+    try {
+      const safeName = path.basename(doc.file_name);
+      const target = path.resolve(uploadDir, safeName);
+      if (target.startsWith(uploadDir + path.sep) && fs.existsSync(target)) {
+        fs.unlinkSync(target);
+      }
+    } catch (err) {
+      console.warn('[Leads Delete] Failed to remove file:', err.message);
+    }
+  }
+};
+
 const remove = async (id) => {
-  return await prisma.lead.delete({ where: { id: parseInt(id) } });
+  const leadId = parseInt(id, 10);
+  if (!Number.isFinite(leadId) || leadId <= 0) {
+    const err = new Error('Invalid lead ID');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existing = await prisma.lead.findUnique({
+    where: { id: leadId },
+    include: { lead_documents: true },
+  });
+  if (!existing) {
+    const err = new Error('Lead not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await prisma.$transaction([
+    prisma.leadDocument.deleteMany({ where: { lead_id: leadId } }),
+    prisma.lead.delete({ where: { id: leadId } }),
+  ]);
+
+  cleanupLeadFiles(existing.lead_documents);
+  return { deletedCount: 1 };
+};
+
+const bulkRemove = async (ids) => {
+  if (!Array.isArray(ids) || ids.length === 0) {
+    const err = new Error('Please provide a non-empty array of lead IDs');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanIds = [...new Set(ids.map((v) => parseInt(v, 10)).filter((n) => Number.isFinite(n) && n > 0))];
+  if (cleanIds.length === 0) {
+    const err = new Error('No valid lead IDs provided');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanIds.length > 500) {
+    const err = new Error('Cannot delete more than 500 leads at once');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const leadDocs = await prisma.leadDocument.findMany({
+    where: { lead_id: { in: cleanIds } },
+    select: { file_name: true },
+  });
+
+  const [, deleted] = await prisma.$transaction([
+    prisma.leadDocument.deleteMany({ where: { lead_id: { in: cleanIds } } }),
+    prisma.lead.deleteMany({ where: { id: { in: cleanIds } } }),
+  ]);
+
+  cleanupLeadFiles(leadDocs);
+  return { deletedCount: deleted.count };
 };
 
 const convertToClient = async (leadId, createdByUserId) => {

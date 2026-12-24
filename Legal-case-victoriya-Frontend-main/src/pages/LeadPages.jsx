@@ -36,6 +36,8 @@ export function LeadDashboard({ navigate, toast, openModal }) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
     if (isFirstLoad.current) { setLoading(true); isFirstLoad.current = false; }
@@ -70,6 +72,55 @@ export function LeadDashboard({ navigate, toast, openModal }) {
     return matchSearch && matchStage;
   });
 
+  const filteredIds = filtered.map((l) => l.id);
+  const allFilteredSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelect = (e, id) => {
+    e.stopPropagation();
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...filteredIds])]);
+    }
+  };
+
+  const handleDeleteOne = async (e, lead) => {
+    e.stopPropagation();
+    if (!window.confirm(`Permanently delete lead "${lead.full_name || `#${lead.id}`}"? This cannot be undone.`)) return;
+    setDeleting(true);
+    try {
+      await api.leads.remove(lead.id);
+      setLeads((prev) => prev.filter((x) => x.id !== lead.id));
+      setSelectedIds((prev) => prev.filter((id) => id !== lead.id));
+      toast('Lead deleted successfully', 'success');
+    } catch (err) {
+      toast(err.message || 'Failed to delete lead', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!selectedIds.length) return;
+    if (!window.confirm(`Permanently delete ${selectedIds.length} selected lead(s)? This cannot be undone.`)) return;
+    setDeleting(true);
+    try {
+      const res = await api.leads.bulkRemove(selectedIds);
+      const count = res?.data?.deletedCount ?? selectedIds.length;
+      setLeads((prev) => prev.filter((x) => !selectedIds.includes(x.id)));
+      setSelectedIds([]);
+      toast(`${count} lead(s) deleted successfully`, 'success');
+    } catch (err) {
+      toast(err.message || 'Failed to delete selected leads', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const countBy = (s) => leads.filter((l) => l.status === s).length;
   const newCount = countBy('new');
   const screeningCount = countBy('screening');
@@ -101,6 +152,16 @@ export function LeadDashboard({ navigate, toast, openModal }) {
   return (
     <div className="animate-fade-in space-y-4">
       <PageHeader title="Inquiries & Review Queue" subtitle="Manage prospective parties, screening pipeline, and conflict checks">
+        {selectedIds.length > 0 && (
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={handleBulkDelete}
+            className="btn bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+          >
+            {deleting ? 'Deleting...' : `Delete Selected (${selectedIds.length})`}
+          </button>
+        )}
         <button
           onClick={() => {
             const intakeUrl = `${window.location.origin}/public-intake`;
@@ -142,12 +203,32 @@ export function LeadDashboard({ navigate, toast, openModal }) {
         })}
       </div>
 
-      <Table headers={['Lead Name', 'Matter Type', 'Source', 'Received', 'Status', '']}
+      <Table headers={[
+        <input
+          key="select-all"
+          type="checkbox"
+          checked={allFilteredSelected}
+          onChange={toggleSelectAll}
+          aria-label="Select all visible leads"
+          className="w-4 h-4 rounded border-white/20 bg-white/5 accent-[#0057c7] cursor-pointer"
+        />,
+        'Lead Name', 'Matter Type', 'Source', 'Received', 'Status', 'Actions'
+      ]}
         searchPlaceholder="Search leads..." onSearch={setSearch}>
         {filtered.map((l) => {
           const isUrgent = l.has_court_date;
+          const isSelected = selectedIds.includes(l.id);
           return (
             <Tr key={l.id} onClick={() => navigate(`/admin/intake-leads/${l.id}`)}>
+              <Td onClick={(e) => toggleSelect(e, l.id)}>
+                <input
+                  type="checkbox"
+                  checked={isSelected}
+                  onChange={() => {}}
+                  aria-label={`Select lead ${l.full_name || l.id}`}
+                  className="w-4 h-4 rounded border-white/20 bg-white/5 accent-[#0057c7] cursor-pointer"
+                />
+              </Td>
               <Td>
                 <div className="flex items-center gap-3">
                   <Avatar initials={leadInitials(l.full_name)} size="sm" />
@@ -167,9 +248,20 @@ export function LeadDashboard({ navigate, toast, openModal }) {
               <Td className="text-[#b8c2d1] text-[13px] font-500">{formatLeadDate(l.created_at)}</Td>
               <Td><Badge status={l.status} /></Td>
               <Td>
-                <button type="button" className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/5 border border-white/10 text-[#8a94a6] hover:bg-[#0057c7] hover:text-white hover:border-transparent transition-all group/btn" title="View Detail">
-                  <svg className="w-4 h-4 transition-transform group-hover/btn:scale-110" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button type="button" className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/5 border border-white/10 text-[#8a94a6] hover:bg-[#0057c7] hover:text-white hover:border-transparent transition-all group/btn" title="View Detail">
+                    <svg className="w-4 h-4 transition-transform group-hover/btn:scale-110" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={(e) => handleDeleteOne(e, l)}
+                    className="w-9 h-9 flex items-center justify-center rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-600 hover:text-white hover:border-transparent transition-all disabled:opacity-50"
+                    title="Delete Lead"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M9 7V4a1 1 0 011-1h4a1 1 0 011 1v3m-7 0h10" /></svg>
+                  </button>
+                </div>
               </Td>
             </Tr>
           );
@@ -362,6 +454,22 @@ A Professional Legal Corporation`;
               <button onClick={convertLead} className="btn btn-primary btn-xs">1-Click Convert to Client</button>
             </>
           )}
+          <button
+            type="button"
+            onClick={async () => {
+              if (!window.confirm(`Permanently delete lead "${lead.full_name || `#${lead.id}`}"? This cannot be undone.`)) return;
+              try {
+                await api.leads.remove(lead.id);
+                toast('Lead deleted successfully', 'success');
+                navigate('/admin/intake-leads');
+              } catch (err) {
+                toast(err.message || 'Failed to delete lead', 'error');
+              }
+            }}
+            className="btn bg-rose-600/20 text-rose-300 hover:bg-rose-600 hover:text-white btn-xs border border-rose-500/30"
+          >
+            Delete Lead
+          </button>
         </div>
       </div>
 
