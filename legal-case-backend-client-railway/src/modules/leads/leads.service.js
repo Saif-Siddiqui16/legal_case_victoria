@@ -466,5 +466,6 @@ module.exports = {
   createFromPublicInquiry,
   update,
   remove,
+  bulkRemove,
   convertToClient,
 };

@@ -75,8 +75,7 @@ export function LeadDashboard({ navigate, toast, openModal }) {
   const filteredIds = filtered.map((l) => l.id);
   const allFilteredSelected = filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id));
 
-  const toggleSelect = (e, id) => {
-    e.stopPropagation();
+  const toggleSelectId = (id) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
@@ -220,14 +219,17 @@ export function LeadDashboard({ navigate, toast, openModal }) {
           const isSelected = selectedIds.includes(l.id);
           return (
             <Tr key={l.id} onClick={() => navigate(`/admin/intake-leads/${l.id}`)}>
-              <Td onClick={(e) => toggleSelect(e, l.id)}>
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  onChange={() => {}}
-                  aria-label={`Select lead ${l.full_name || l.id}`}
-                  className="w-4 h-4 rounded border-white/20 bg-white/5 accent-[#0057c7] cursor-pointer"
-                />
+              <Td>
+                <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleSelectId(l.id)}
+                    aria-label={`Select lead ${l.full_name || l.id}`}
+                    className="w-4 h-4 rounded border-white/20 bg-white/5 accent-[#0057c7] cursor-pointer"
+                  />
+                </div>
               </Td>
               <Td>
                 <div className="flex items-center gap-3">
