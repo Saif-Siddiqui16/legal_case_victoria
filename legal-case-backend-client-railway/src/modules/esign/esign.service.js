@@ -1,12 +1,33 @@
+const crypto = require('crypto');
 const prisma = require('../../config/db');
 
 // ── E-SIGNATURE SERVICE ENGINE (NATIVE + DIGISIGNER + ADOBE SIGN DRIVERS) ──
+
+const SIGN_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const hashToken = (token) =>
+  crypto.createHash('sha256').update(String(token)).digest('hex');
+
+const safeEqual = (a, b) => {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const sanitizeRecord = (record) => {
+  if (!record) return record;
+  const { sign_token, ...safe } = record;
+  return safe;
+};
 
 exports.createRequest = async (data, user) => {
   const { document_id, matter_id, client_id, signer_name, signer_email, title, provider = 'digisigner' } = data;
   
   if (!signer_name || !signer_email || !title) {
-    throw new Error('signer_name, signer_email, and title are required');
+    const err = new Error('signer_name, signer_email, and title are required');
+    err.statusCode = 400;
+    throw err;
   }
 
   let externalId = null;
@@ -38,6 +59,10 @@ exports.createRequest = async (data, user) => {
     externalId = `adobe_agreement_${Date.now()}`;
   }
 
+  const rawSignToken = crypto.randomBytes(32).toString('hex');
+  const signTokenHash = hashToken(rawSignToken);
+  const signTokenExpires = new Date(Date.now() + SIGN_TOKEN_TTL_MS);
+
   const reqRecord = await prisma.eSignatureRequest.create({
     data: {
       document_id: document_id ? parseInt(document_id) : null,
@@ -49,11 +74,18 @@ exports.createRequest = async (data, user) => {
       provider,
       status: 'sent',
       external_id: externalId,
+      sign_token: signTokenHash,
+      sign_token_expires: signTokenExpires,
       created_by: user ? parseInt(user.id) : 1
     }
   });
 
-  return reqRecord;
+  // Return raw token only once at creation time for the signing link
+  return {
+    ...sanitizeRecord(reqRecord),
+    sign_token: rawSignToken,
+    sign_path: `/api/esign/requests/sign/${rawSignToken}`,
+  };
 };
 
 exports.getRequests = async (query = {}) => {
@@ -62,40 +94,132 @@ exports.getRequests = async (query = {}) => {
   if (matter_id) where.matter_id = parseInt(matter_id);
   if (status) where.status = status;
 
-  return prisma.eSignatureRequest.findMany({
+  const rows = await prisma.eSignatureRequest.findMany({
     where,
     orderBy: { created_at: 'desc' }
   });
+  return rows.map(sanitizeRecord);
 };
 
 exports.getRequestById = async (id) => {
-  return prisma.eSignatureRequest.findUnique({
+  const record = await prisma.eSignatureRequest.findUnique({
     where: { id: parseInt(id) }
   });
+  return sanitizeRecord(record);
+};
+
+exports.signByToken = async (rawToken, signatureDataUrl) => {
+  if (!rawToken || !/^[a-f0-9]{64}$/i.test(String(rawToken))) {
+    const err = new Error('Invalid signing token');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!signatureDataUrl) {
+    const err = new Error('signature_data_url is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const tokenHash = hashToken(rawToken);
+  const reqRecord = await prisma.eSignatureRequest.findUnique({
+    where: { sign_token: tokenHash }
+  });
+
+  if (!reqRecord) {
+    const err = new Error('Invalid or already used signing link');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (reqRecord.sign_token_expires && reqRecord.sign_token_expires < new Date()) {
+    const err = new Error('Signing link has expired');
+    err.statusCode = 410;
+    throw err;
+  }
+  if (reqRecord.status === 'signed') {
+    const err = new Error('This document has already been signed');
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const updated = await prisma.eSignatureRequest.update({
+    where: { id: reqRecord.id },
+    data: {
+      status: 'signed',
+      signature_url: signatureDataUrl,
+      signed_at: new Date(),
+      sign_token: null,
+      sign_token_expires: null,
+    }
+  });
+
+  return sanitizeRecord(updated);
 };
 
 exports.signNative = async (id, signatureDataUrl) => {
   const reqRecord = await prisma.eSignatureRequest.findUnique({ where: { id: parseInt(id) } });
-  if (!reqRecord) throw new Error('Signature request not found');
+  if (!reqRecord) {
+    const err = new Error('Signature request not found');
+    err.statusCode = 404;
+    throw err;
+  }
 
   const updated = await prisma.eSignatureRequest.update({
     where: { id: parseInt(id) },
     data: {
       status: 'signed',
       signature_url: signatureDataUrl,
-      signed_at: new Date()
+      signed_at: new Date(),
+      sign_token: null,
+      sign_token_expires: null,
     }
   });
 
-  return updated;
+  return sanitizeRecord(updated);
+};
+
+exports.verifyWebhookSignature = (req, provider = 'digisigner') => {
+  const providerKey = String(provider || 'digisigner').toUpperCase().replace(/[^A-Z0-9]/g, '_');
+  const secret = process.env[`${providerKey}_WEBHOOK_SECRET`] || process.env.ESIGN_WEBHOOK_SECRET;
+
+  if (!secret) {
+    console.warn(`[ESIGN_WEBHOOK] Rejected ${provider} webhook: webhook secret not configured`);
+    return false;
+  }
+
+  const sharedSecretHeader = req.headers['x-webhook-secret'];
+  if (sharedSecretHeader && safeEqual(sharedSecretHeader, secret)) {
+    return true;
+  }
+
+  const signatureHeader =
+    req.headers['x-esign-signature'] ||
+    req.headers['x-webhook-signature'] ||
+    req.headers['x-digisigner-signature'] ||
+    req.headers['x-adobesign-signature'];
+
+  if (!signatureHeader) return false;
+
+  const providedSig = String(signatureHeader).replace(/^sha256=/i, '').trim();
+  const payloadString = JSON.stringify(req.body || {});
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(payloadString)
+    .digest('hex');
+
+  return safeEqual(providedSig, expectedSig);
 };
 
 exports.handleWebhook = async (payload, provider = 'digisigner') => {
-  console.log(`[ESIGN_WEBHOOK] Received ${provider} webhook notification:`, payload);
-  if (payload.event_type === 'signature_request_signed' && payload.signature_request_id) {
+  console.log(`[ESIGN_WEBHOOK] Received verified ${provider} webhook notification`);
+  if (payload?.event_type === 'signature_request_signed' && payload?.signature_request_id) {
     await prisma.eSignatureRequest.updateMany({
       where: { external_id: payload.signature_request_id },
-      data: { status: 'signed', signed_at: new Date() }
+      data: {
+        status: 'signed',
+        signed_at: new Date(),
+        sign_token: null,
+        sign_token_expires: null,
+      }
     });
   }
   return { received: true };

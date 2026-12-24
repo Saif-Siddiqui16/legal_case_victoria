@@ -24,9 +24,22 @@ if (process.platform === 'win32') {
 // ── QPDF REPAIR LAYER ────────────────────────────────────────
 
 
+const QPDF_TIMEOUT_MS = Number(process.env.QPDF_TIMEOUT_MS) || 15000;
+const MAX_QPDF_STDERR_BYTES = 16 * 1024;
+
 function runQpdf(inputPath, outputPath) {
   return new Promise((resolve, reject) => {
-//     console.log(`[PDF_REPAIR] Spawning QPDF: "${inputPath}" -> "${outputPath}"`);
+    let settled = false;
+    let stderr = '';
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve();
+    };
+
     const qpdf = spawn('qpdf', [
       '--decrypt',
       '--object-streams=disable',
@@ -35,27 +48,34 @@ function runQpdf(inputPath, outputPath) {
       outputPath
     ]);
 
-    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        qpdf.kill('SIGKILL');
+      } catch (_) {}
+      finish(new Error(`QPDF timed out after ${QPDF_TIMEOUT_MS}ms while processing PDF`));
+    }, QPDF_TIMEOUT_MS);
+
     qpdf.stderr.on('data', (data) => {
-      stderr += data.toString();
+      if (stderr.length < MAX_QPDF_STDERR_BYTES) {
+        stderr += data.toString().slice(0, MAX_QPDF_STDERR_BYTES - stderr.length);
+      }
     });
 
     qpdf.on('error', (err) => {
       if (err.code === 'ENOENT') {
-        reject(new Error('QPDF executable is not installed or unavailable in PATH'));
+        finish(new Error('QPDF executable is not installed or unavailable in PATH'));
       } else {
-        reject(err);
+        finish(new Error(`QPDF failed to start: ${err.message}`));
       }
     });
 
     qpdf.on('close', (code) => {
-//       console.log(`[PDF_REPAIR] QPDF exited with code: ${code}`);
       if (code === 0 || (code === 3 && fsSync.existsSync(outputPath))) {
-        resolve();
+        finish();
       } else if (code === 2) {
-        reject(new Error(`QPDF failed with error code 2 (corrupt file): ${stderr}`));
+        finish(new Error(`QPDF failed with error code 2 (corrupt file): ${stderr.trim()}`));
       } else {
-        reject(new Error(`QPDF failed with exit code ${code}: ${stderr}`));
+        finish(new Error(`QPDF failed with exit code ${code}: ${stderr.trim()}`));
       }
     });
   });
@@ -84,11 +104,9 @@ async function repairPdfBuffer(pdfBuffer) {
     return repairedBuffer;
   } finally {
     try {
-      if (fsSync.existsSync(inputPath)) await fs.unlink(inputPath);
-      if (fsSync.existsSync(outputPath)) await fs.unlink(outputPath);
-      if (fsSync.existsSync(tempDir)) await fs.rmdir(tempDir);
+      await fs.rm(tempDir, { recursive: true, force: true });
     } catch (cleanupErr) {
-      console.warn('[PDF_REPAIR] Failed to clean up temp files:', cleanupErr.message);
+      console.warn('[PDF_REPAIR] Failed to clean up temp dir:', cleanupErr.message);
     }
   }
 }
