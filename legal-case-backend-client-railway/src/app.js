@@ -55,7 +55,17 @@ app.use(cookieParser());
 app.use('/uploads', express.static('uploads'));
 
 // Health check
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  // Real check: if the database does not answer within 3 seconds, report 503 so Railway can restart us.
+  try {
+    await Promise.race([
+      require('./config/db').$queryRaw`SELECT 1`,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('DB health check timed out')), 3000)),
+    ]);
+  } catch (err) {
+    console.error('[Health] Database check failed:', err.message);
+    return res.status(503).json({ status: 'UNHEALTHY', message: 'Database unavailable' });
+  }
   res.status(200).json({
     status: 'OK',
     message: 'VkTori Legal Backend is running',

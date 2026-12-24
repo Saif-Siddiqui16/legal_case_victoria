@@ -32,17 +32,13 @@ server.on('error', (err) => {
   }
 });
 
-// Handle unhandled promise rejections and uncaught exceptions
-process.on('unhandledRejection', (err) => {
-  console.error('[Unhandled Rejection]', err?.stack || err);
-});
-
-process.on('uncaughtException', (err) => {
-  console.error('[Uncaught Exception]', err?.stack || err);
-});
-
-// Graceful shutdown on SIGTERM / SIGINT
-const shutdown = (signal) => {
+// Graceful shutdown on SIGTERM / SIGINT, and after a fatal error.
+// After an uncaught exception / unhandled rejection the process state cannot be trusted, so we
+// finish in-flight requests, close the DB and exit with code 1. Railway then restarts a clean process.
+let shuttingDown = false;
+const shutdown = (signal, exitCode = 0) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`${signal} received. Shutting down gracefully...`);
   const forceExit = setTimeout(() => {
     console.error('Forced shutdown after timeout.');
@@ -56,9 +52,19 @@ const shutdown = (signal) => {
     } catch (e) {
       console.error('Error disconnecting Prisma:', e);
     }
-    process.exit(0);
+    process.exit(exitCode);
   });
 };
+
+process.on('unhandledRejection', (err) => {
+  console.error('[Unhandled Rejection]', err?.stack || err);
+  shutdown('unhandledRejection', 1);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Uncaught Exception]', err?.stack || err);
+  shutdown('uncaughtException', 1);
+});
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
