@@ -1063,6 +1063,8 @@ model ESignatureRequest {
   provider              String    @default("native") @db.VarChar(50) // native, digisigner, adobesign
   status                String    @default("pending") @db.VarChar(50) // pending, sent, viewed, signed, declined
   external_id           String?   @db.VarChar(255)
+  sign_token            String?   @unique @db.VarChar(64)
+  sign_token_expires    DateTime?
   signature_url         String?   @db.Text
   signed_at             DateTime?
   created_by            Int?

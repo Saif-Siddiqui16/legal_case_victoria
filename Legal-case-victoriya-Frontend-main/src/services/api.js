@@ -703,6 +703,7 @@ const api = {
     createRequest: (data) => request('/esign/requests', { method: 'POST', body: data }),
     getRequests: (params) => request(`/esign/requests${buildQuery(params)}`),
     signNative: (id, signatureDataUrl) => request(`/esign/requests/${id}/sign`, { method: 'POST', body: { signature_data_url: signatureDataUrl } }),
+    signByToken: (token, signatureDataUrl) => request(`/esign/requests/sign/${token}`, { method: 'POST', body: { signature_data_url: signatureDataUrl } }),
   },
   physicalMail: {
     sendMail: (data) => request('/physical-mail/send', { method: 'POST', body: data }),

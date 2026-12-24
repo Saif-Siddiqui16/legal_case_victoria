@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const controller = require('./mail.controller');
+const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
+
+router.use(protect, authorize('admin', 'lawyer'));
 
 router.post('/send', controller.sendMail);
 router.get('/dispatches', controller.getDispatches);
