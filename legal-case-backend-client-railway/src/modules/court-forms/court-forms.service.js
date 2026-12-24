@@ -26,6 +26,48 @@ if (process.platform === 'win32') {
 
 const QPDF_TIMEOUT_MS = Number(process.env.QPDF_TIMEOUT_MS) || 15000;
 const MAX_QPDF_STDERR_BYTES = 16 * 1024;
+// Allow pointing at a specific binary (e.g. QPDF_PATH=/usr/bin/qpdf); defaults to PATH lookup.
+const QPDF_BIN = process.env.QPDF_PATH || 'qpdf';
+
+// qpdf is an external program. Check once whether it exists instead of failing on every request.
+let qpdfAvailablePromise = null;
+function isQpdfAvailable() {
+  if (!qpdfAvailablePromise) {
+    qpdfAvailablePromise = new Promise((resolve) => {
+      let done = false;
+      const finish = (ok, reason) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (!ok) {
+          console.warn(`[PDF_REPAIR] qpdf is not available (${reason}). Encrypted or damaged court-form PDFs cannot be repaired until qpdf is installed (see nixpacks.toml) or QPDF_PATH is set.`);
+        }
+        resolve(ok);
+      };
+      let proc;
+      const timer = setTimeout(() => {
+        try { proc && proc.kill('SIGKILL'); } catch (_) {}
+        finish(false, 'version check timed out');
+      }, 5000);
+      try {
+        proc = spawn(QPDF_BIN, ['--version']);
+        proc.on('error', (err) => finish(false, err.code || err.message));
+        proc.on('close', (code) => finish(code === 0, `exit code ${code}`));
+      } catch (err) {
+        finish(false, err.message);
+      }
+    });
+  }
+  return qpdfAvailablePromise;
+}
+
+// Small in-memory cache so the same template is not re-processed by qpdf on every generation.
+const REPAIR_CACHE_MAX = 20;
+const repairCache = new Map();
+
+const isEncryptedPdf = (buf) => buf.toString('latin1').includes('/Encrypt');
+
+class QpdfUnavailableError extends Error {}
 
 function runQpdf(inputPath, outputPath) {
   return new Promise((resolve, reject) => {
@@ -40,7 +82,7 @@ function runQpdf(inputPath, outputPath) {
       else resolve();
     };
 
-    const qpdf = spawn('qpdf', [
+    const qpdf = spawn(QPDF_BIN, [
       '--decrypt',
       '--object-streams=disable',
       '--stream-data=preserve',
@@ -82,6 +124,13 @@ function runQpdf(inputPath, outputPath) {
 }
 
 async function repairPdfBuffer(pdfBuffer) {
+  const cacheKey = crypto.createHash('sha256').update(pdfBuffer).digest('hex');
+  if (repairCache.has(cacheKey)) return repairCache.get(cacheKey);
+
+  if (!(await isQpdfAvailable())) {
+    throw new QpdfUnavailableError('QPDF executable is not installed or unavailable in PATH');
+  }
+
   const tempDir = path.join(os.tmpdir(), `court-forms-repair-${crypto.randomUUID()}`);
   await fs.mkdir(tempDir, { recursive: true });
 
@@ -101,6 +150,8 @@ async function repairPdfBuffer(pdfBuffer) {
       throw new Error('Repaired file signature is invalid (does not start with %PDF-)');
     }
 
+    repairCache.set(cacheKey, repairedBuffer);
+    if (repairCache.size > REPAIR_CACHE_MAX) repairCache.delete(repairCache.keys().next().value);
     return repairedBuffer;
   } finally {
     try {
@@ -1060,6 +1111,11 @@ exports.generatePdf = async (draftIdRaw, overrides = {}) => {
 //     console.log('[PDF_GENERATION] Successfully decrypted master PDF template via QPDF');
   } catch (repairErr) {
     console.warn('[PDF_GENERATION] QPDF decryption skipped/unavailable:', repairErr.message);
+    // An encrypted form cannot be filled correctly without decrypting it first: fail clearly
+    // instead of producing a corrupted PDF.
+    if (repairErr instanceof QpdfUnavailableError && isEncryptedPdf(existingPdfBytes)) {
+      throw new Error('This court form PDF is encrypted and the server cannot decrypt it because qpdf is not installed. Please contact support.');
+    }
   }
 
   // 1. Analyze PDF Type

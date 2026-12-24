@@ -55,7 +55,7 @@ const login = async (credentials, meta = {}) => {
   };
 };
 
-const register = async (userData, meta = {}) => {
+const register = async (userData) => {
   const { email, password, full_name, role } = userData;
 
   const existingUser = await prisma.user.findUnique({ where: { email } });
@@ -79,16 +79,9 @@ const register = async (userData, meta = {}) => {
     },
   });
 
-  const session = await sessionService.issueSession(user.id, { remember: true, meta });
-
+  // The caller is an admin creating an account for someone else: do NOT log in as the new user.
   const { password_hash: _, ...userWithoutPassword } = user;
-
-  return {
-    user: userWithoutPassword,
-    token: session.accessToken,
-    refreshToken: session.refreshToken,
-    refreshExpiresAt: session.refreshExpiresAt,
-  };
+  return { user: userWithoutPassword };
 };
 
 const changePassword = async (userId, currentPassword, newPassword, keepRefreshToken = null) => {
