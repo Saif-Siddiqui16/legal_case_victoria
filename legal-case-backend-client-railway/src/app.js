@@ -43,6 +43,9 @@ app.use(cors({
   },
   credentials: true
 }));
+// The public intake form can include a photo/document (base64, max 5 MB file), so this one
+// public path accepts a bigger JSON body. Everything else keeps the small default limit.
+app.use('/api/leads/public', express.json({ limit: '8mb' }));
 // Keep the raw body so e-sign webhook HMAC signatures are verified over the exact bytes sent
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));

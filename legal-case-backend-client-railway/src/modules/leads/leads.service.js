@@ -1,4 +1,7 @@
 const prisma = require('../../config/db');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 
 const getAll = async (query) => {
   const { status, matter_type, page = 1, limit = 10 } = query;
@@ -159,6 +162,12 @@ const createFromPublicInquiry = async (body) => {
     notesLines.unshift(`🚨 [URGENT: HEARING / COURT DEADLINE DISCLOSED] 🚨`);
   }
 
+  // Validate the optional attachment BEFORE creating anything, so a bad file does not leave a half-created lead.
+  let attachment = null;
+  if (body?.photo_base64 || body?.photo_name) {
+    attachment = prepareAttachment(body.photo_base64, body.photo_name);
+  }
+
   // Handle optional pre-conflict photo/document quarantine upload
   const lead = await create({
     full_name,
@@ -174,33 +183,24 @@ const createFromPublicInquiry = async (body) => {
     has_court_date,
   });
 
-  const photo_base64 = body?.photo_base64;
-  const photo_name = body?.photo_name;
-  if (photo_base64 && photo_name) {
-    const fs = require('fs');
-    const path = require('path');
-    const base64Data = photo_base64.replace(/^data:image\/\w+;base64,/, "").replace(/^data:application\/\w+;base64,/, "");
-    const buffer = Buffer.from(base64Data, 'base64');
-    
-    // Configurable paths
+  if (attachment) {
     const uploadDir = path.join(__dirname, '../../../uploads/leads');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    const fileName = `lead_${lead.id}_${Date.now()}_${photo_name}`;
+    await fs.promises.mkdir(uploadDir, { recursive: true });
+
+    // Server-generated file name: nothing from the client reaches the file system path.
+    const fileName = `lead_${lead.id}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${attachment.safeName.split('.').pop()}`;
     const filePath = path.join(uploadDir, fileName);
-    
-    fs.writeFileSync(filePath, buffer);
+    await fs.promises.writeFile(filePath, attachment.buffer);
 
     // Save in quarantined LeadDocument table
     await prisma.leadDocument.create({
       data: {
         lead_id: lead.id,
         file_name: fileName,
-        original_name: photo_name,
-        mime_type: photo_name.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
+        original_name: attachment.safeName,
+        mime_type: attachment.mime,
         file_path: `/uploads/leads/${fileName}`,
-        file_size: buffer.length,
+        file_size: attachment.buffer.length,
         doc_type: has_court_papers ? 'Court or agency papers' : 'Photos',
         description: 'Uploaded during public intake',
         quarantined: true,
@@ -210,6 +210,57 @@ const createFromPublicInquiry = async (body) => {
   }
 
   return lead;
+};
+
+// ── Public intake attachment (untrusted input) ────────────────────────────
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
+const ATTACHMENT_TYPES = {
+  jpg:  { mime: 'image/jpeg', magic: [[0xFF, 0xD8, 0xFF]] },
+  jpeg: { mime: 'image/jpeg', magic: [[0xFF, 0xD8, 0xFF]] },
+  png:  { mime: 'image/png',  magic: [[0x89, 0x50, 0x4E, 0x47]] },
+  gif:  { mime: 'image/gif',  magic: [[0x47, 0x49, 0x46, 0x38]] },
+  webp: { mime: 'image/webp', magic: [[0x52, 0x49, 0x46, 0x46]] },
+  pdf:  { mime: 'application/pdf', magic: [[0x25, 0x50, 0x44, 0x46]] },
+  doc:  { mime: 'application/msword', magic: [[0xD0, 0xCF, 0x11, 0xE0]] },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', magic: [[0x50, 0x4B, 0x03, 0x04]] },
+};
+
+const badRequest = (message) => {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+};
+
+// Validates the uploaded file and returns a safe name, buffer and mime type.
+// The client-supplied file name is never used as a path: only its extension is trusted (whitelist).
+const prepareAttachment = (photo_base64, photo_name) => {
+  if (typeof photo_base64 !== 'string' || typeof photo_name !== 'string') {
+    throw badRequest('Invalid attachment.');
+  }
+  const ext = path.extname(path.basename(photo_name.replace(/\\/g, '/'))).slice(1).toLowerCase();
+  const type = ATTACHMENT_TYPES[ext];
+  if (!type) {
+    throw badRequest('This file type is not allowed. Please attach a JPG, PNG, GIF, WEBP, PDF, DOC or DOCX file.');
+  }
+  const base64Data = photo_base64.replace(/^data:[^;,]*;base64,/, '');
+  // Reject before decoding if it is obviously too large (base64 is ~4/3 of the real size)
+  if (base64Data.length > Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 4) {
+    throw badRequest('The attached file is too large. Maximum size is 5 MB.');
+  }
+  const buffer = Buffer.from(base64Data, 'base64');
+  if (buffer.length === 0) throw badRequest('The attached file is empty.');
+  if (buffer.length > MAX_ATTACHMENT_BYTES) {
+    throw badRequest('The attached file is too large. Maximum size is 5 MB.');
+  }
+  const matchesSignature = type.magic.some((sig) => sig.every((byte, i) => buffer[i] === byte));
+  if (!matchesSignature) {
+    throw badRequest('The attached file does not look like a valid ' + ext.toUpperCase() + ' file.');
+  }
+  // Display name: base name only, safe characters only, bounded length
+  const baseName = path.basename(photo_name.replace(/\\/g, '/'), '.' + ext)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 60) || 'attachment';
+  return { buffer, mime: type.mime, safeName: baseName + '.' + ext };
 };
 
 const update = async (id, data) => {

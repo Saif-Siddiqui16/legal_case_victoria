@@ -532,11 +532,20 @@ export function ContactForm() {
         <label className="block text-[13px] font-800 text-white/80 uppercase tracking-widest ml-1">Attach Photos or Documents (Optional)</label>
         <input
           type="file"
-          accept="image/*,application/pdf,.doc,.docx"
-          onChange={e => setPhotoFile(e.target.files?.[0] || null)}
+          accept=".jpg,.jpeg,.png,.gif,.webp,application/pdf,.doc,.docx"
+          onChange={e => {
+            const f = e.target.files?.[0] || null;
+            if (f && f.size > 5 * 1024 * 1024) {
+              toast('That file is too large. Please attach a file smaller than 5 MB.', 'error');
+              e.target.value = '';
+              setPhotoFile(null);
+              return;
+            }
+            setPhotoFile(f);
+          }}
           className="w-full bg-white/5 border-2 border-white/5 rounded-[1.5rem] p-4 text-[14px] outline-none focus:border-primary-500/50 transition-all font-600 text-white"
         />
-        <p className="text-[11px] text-white/50 ml-1">Attach incident photos, police reports, or relevant documents directly from your phone camera or gallery.</p>
+        <p className="text-[11px] text-white/50 ml-1">Attach incident photos, police reports, or relevant documents directly from your phone camera or gallery (JPG, PNG, PDF, DOC/DOCX, max 5 MB).</p>
       </div>
 
       {/* Court Date / Hearing Disclosed */}
