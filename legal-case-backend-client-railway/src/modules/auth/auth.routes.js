@@ -4,6 +4,7 @@ const authController = require('./auth.controller');
 const { validate } = require('../../middlewares/validate.middleware');
 const { authSchema } = require('./auth.schema');
 const { protect } = require('../../middlewares/auth.middleware');
+const { authorize } = require('../../middlewares/role.middleware');
 const { rateLimit } = require('../../middlewares/rateLimit.middleware');
 
 // 20 login attempts / 15 min / IP; refresh is called automatically so it gets more room.
@@ -12,7 +13,8 @@ const refreshLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 120 });
 const magicLinkLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many requests. Please try again in a few minutes.' });
 
 router.post('/login', loginLimiter, validate(authSchema.login), authController.login);
-router.post('/register', validate(authSchema.register), authController.register);
+// Creating accounts is admin-only (it used to be public, so anyone could register as admin).
+router.post('/register', protect, authorize('admin'), validate(authSchema.register), authController.register);
 router.post('/refresh', refreshLimiter, authController.refresh);
 router.post('/request-magic-link', magicLinkLimiter, authController.requestMagicLink);
 router.post('/verify-magic-link', loginLimiter, authController.verifyMagicLink);

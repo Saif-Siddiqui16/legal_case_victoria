@@ -54,8 +54,8 @@ const login = async (req, res, next) => {
 
 const register = async (req, res, next) => {
   try {
-    const data = await authService.register(req.body, getMeta(req));
-    res.status(201).json(sendResponse(true, 'Registration successful', sessionPayload(res, data)));
+    const data = await authService.register(req.body);
+    res.status(201).json(sendResponse(true, 'User created successfully', data));
   } catch (err) {
     next(err);
   }
