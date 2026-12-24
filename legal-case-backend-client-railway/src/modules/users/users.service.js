@@ -1,6 +1,16 @@
 const prisma = require('../../config/db');
 const notificationsService = require('../notifications/notifications.service');
 const bcrypt = require('bcryptjs');
+const sessionService = require('../auth/session.service');
+
+// Ending sessions must never block the admin action itself (e.g. before the migration is applied).
+const revokeSessions = async (userId) => {
+  try {
+    await sessionService.revokeAllForUser(userId);
+  } catch (err) {
+    console.error('[Session Revoke Warning]', err.message);
+  }
+};
 
 const getAll = async (query) => {
   const users = await prisma.user.findMany({
@@ -100,6 +110,7 @@ const create = async (data) => {
 };
 
 const update = async (id, data) => {
+  const endSessions = Boolean(data.password) || data.is_active === false;
   if (data.password) {
     const salt = await bcrypt.genSalt(10);
     data.password_hash = await bcrypt.hash(data.password, salt);
@@ -115,6 +126,10 @@ const update = async (id, data) => {
     where: { id: parseInt(id) },
     data: userData,
   });
+
+  if (endSessions) {
+    await revokeSessions(parseInt(id));
+  }
 
   if (roles) {
     await prisma.userRole.deleteMany({
@@ -170,6 +185,7 @@ const resetPassword = async (id, newPassword) => {
       must_reset_password: false,
     },
   });
+  await revokeSessions(parseInt(id));
   return { success: true };
 };
 

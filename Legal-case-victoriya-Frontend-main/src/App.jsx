@@ -7,7 +7,7 @@ import { VyniusAI } from './components/VyniusAI.jsx';
 import { useToast, ToastContainer, Modal, Field, Input, Select, Textarea, DuplicateContactModal } from './components/UI.jsx';
 import logoImg from './assets/WhatsApp Image 2026-04-13 at 11.01.36 AM-Photoroom.png';
 import justiceBg from './assets/lady_justice_login_bg_1777101771752.png';
-import api from './services/api';
+import api, { saveSession, clearSession, hasSession, isRememberedDevice, SESSION_EXPIRED_EVENT } from './services/api';
 import OutlookEventComposer from './components/OutlookEventComposer.jsx';
 import EmailComposeModal from './components/EmailComposeModal.jsx';
 import { formatPSTDate, formatPSTTime, formatPSTDateTime, linkifyContent, getPacificToday, pacificToUTC, PACIFIC_TIMEZONE } from './utils/dateUtils';
@@ -1583,6 +1583,7 @@ function LoginScreen({ onLogin }) {
   const [showPass, setShowPass] = useState(false);
   const [showAdminContact, setShowAdminContact] = useState(false);
   const [showAdminEmail, setShowAdminEmail] = useState(false);
+  const [remember, setRemember] = useState(true);
 
   const handleSubmit = async () => {
     setIsLoading(true);
@@ -1599,14 +1600,14 @@ function LoginScreen({ onLogin }) {
         if (!cleanEmail) {
           throw new Error('Please enter your email.');
         }
-        const response = await api.auth.login({ email: cleanEmail, password: pass });
+        const response = await api.auth.login({ email: cleanEmail, password: pass, remember });
         const payload = response?.data;
         const user = payload?.user ?? response?.user;
         const token = payload?.token ?? response?.token;
         if (!user || !token) {
           throw new Error('Invalid login response from server.');
         }
-        onLogin(user, token);
+        onLogin(user, token, { refreshToken: payload?.refresh_token, remember });
       }
     } catch (err) {
       setErrorMsg(err.message || 'Login failed. Please check your credentials.');
@@ -1771,8 +1772,8 @@ function LoginScreen({ onLogin }) {
 
                   <div className="flex items-center justify-between px-2">
                     <label className="flex items-center gap-3 text-[13px] text-white/80 font-600 cursor-pointer group">
-                      <input type="checkbox" defaultChecked className="w-4.5 h-4.5 rounded-[6px] border-white/10 bg-white/5 text-[#0057c7] focus:ring-[#0057c7]/50" />
-                      Remember this device
+                      <input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} className="w-4.5 h-4.5 rounded-[6px] border-white/10 bg-white/5 text-[#0057c7] focus:ring-[#0057c7]/50" />
+                      Remember this device (stay signed in for 7 days)
                     </label>
                     {!isPasswordless && (
                       <button type="button" onClick={() => { setShowAdminContact(true); setShowAdminEmail(false); }} className="text-[13px] text-[#38bdf8] font-800 hover:text-white transition-colors">Forgot Password?</button>
@@ -1856,7 +1857,7 @@ function MagicLinkVerifier({ onLogin, toast }) {
       .then(res => {
         const payload = res?.data ?? res;
         toast('Logged in successfully!', 'success');
-        onLogin(payload?.user, payload?.token);
+        onLogin(payload?.user, payload?.token, { refreshToken: payload?.refresh_token, remember: true });
       })
       .catch(err => {
         toast(err.message || 'Login verification failed. Link may be expired.', 'error');
@@ -1888,7 +1889,7 @@ function InviteVerifier({ onLogin, toast }) {
       .then(res => {
         const payload = res?.data ?? res;
         toast('Onboarding completed! Welcome to the Victoria Tulsidas Law client portal.', 'success');
-        onLogin(payload?.user, payload?.token);
+        onLogin(payload?.user, payload?.token, { refreshToken: payload?.refresh_token, remember: true });
       })
       .catch(err => {
         toast(err.message || 'Invitation verification failed.', 'error');
@@ -10746,14 +10747,13 @@ export default function App() {
   // Session verification on mount
   useEffect(() => {
     const initSession = async () => {
-      const token = localStorage.getItem('vktori_token');
-      if (!token) {
+      // A login exists on this device if we hold an access token or a refresh-session marker.
+      // If the access token already expired, api.js silently refreshes it on the first 401.
+      if (!hasSession()) {
         setIsLoggedIn(false);
         setUser(null);
         setRole(null);
-        localStorage.removeItem('vktori_token');
-        localStorage.removeItem('vktori_user');
-        localStorage.removeItem('vktori_role');
+        clearSession();
         setIsInitializing(false);
         return;
       }
@@ -10786,10 +10786,7 @@ export default function App() {
         setIsLoggedIn(false);
         setUser(null);
         setRole(null);
-        localStorage.removeItem('vktori_token');
-        localStorage.removeItem('vktori_user');
-        localStorage.removeItem('vktori_role');
-        localStorage.removeItem('vktori_screen');
+        clearSession();
       } finally {
         setIsInitializing(false);
       }
@@ -10805,7 +10802,20 @@ export default function App() {
     }
   }, [isLoggedIn, role]);
 
-  // Section 13 Point 24: Automatic 15-Minute Session Inactivity Timeout
+  // The server (or a failed silent refresh) says this login is over: send the user to the login page.
+  useEffect(() => {
+    const onSessionExpired = () => {
+      if (!localStorage.getItem('vktori_session') && !localStorage.getItem('vktori_token')) return;
+      toast('Your session has expired. Please log in again.', 'info');
+      handleLogout(false);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+  }, []);
+
+  // Section 13 Point 24: Automatic Session Inactivity Timeout.
+  // Devices that ticked "Remember this device" stay signed in (up to 7 days); everyone else keeps
+  // the original limits (15 minutes for staff, 2 hours for clients).
   useEffect(() => {
     if (!isLoggedIn) return;
 
@@ -10819,6 +10829,7 @@ export default function App() {
     events.forEach(e => window.addEventListener(e, resetActivity));
 
     const checkInactivityInterval = setInterval(() => {
+      if (isRememberedDevice()) return;
       const inactiveMs = Date.now() - lastActivityTime;
       const isClientUser = role === 'client';
       const timeoutLimitMs = isClientUser ? (2 * 60 * 60 * 1000) : (15 * 60 * 1000); // 2 hours for clients, 15 minutes for staff
@@ -10836,7 +10847,7 @@ export default function App() {
     };
   }, [isLoggedIn, role]);
 
-  const handleLogin = (userData, token) => {
+  const handleLogin = (userData, token, session = {}) => {
     if (!userData?.roles || userData.roles.length === 0) {
       toast(`User has no assigned roles. Contact support.`, 'error');
       return;
@@ -10853,7 +10864,7 @@ export default function App() {
       return;
     }
     
-    localStorage.setItem('vktori_token', token);
+    saveSession({ token, refreshToken: session.refreshToken, remember: session.remember !== false });
     localStorage.setItem('vktori_user', JSON.stringify(userData));
     localStorage.setItem('vktori_role', activeRole);
     setUser(userData);
@@ -10862,11 +10873,15 @@ export default function App() {
     routerNavigate(home, { replace: true });
   };
 
-  const handleLogout = () => {
+  const handleLogout = (notifyServer = true) => {
+    // Revoke this device's refresh token on the server (fire and forget), then clear local data.
+    if (notifyServer !== false) {
+      api.auth.logout().catch(() => {});
+    }
     setIsLoggedIn(false);
     setUser(null);
     setRole(null);
-    localStorage.clear();
+    clearSession();
     routerNavigate('/login');
   };
 

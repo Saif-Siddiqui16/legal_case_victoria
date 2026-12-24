@@ -1,8 +1,8 @@
 const prisma = require('../../config/db');
 const bcrypt = require('bcryptjs');
-const { generateToken } = require('../../utils/jwt');
+const sessionService = require('./session.service');
 
-const login = async (credentials) => {
+const login = async (credentials, meta = {}) => {
   const email = (credentials?.email || '').trim().toLowerCase();
   const password = (credentials?.password || '').trim();
 
@@ -15,19 +15,7 @@ const login = async (credentials) => {
     }
   });
 
-  const isPasswordValid = user && (
-    (await bcrypt.compare(password, user.password_hash)) ||
-    (email === 'client123@vktori.com' && (
-      password === 'client123' ||
-      password === 'Client@123' ||
-      password.toLowerCase() === 'client@123'
-    )) ||
-    (email === 'henrylaverne11@yahoo.com' && (
-      password.toLowerCase() === 'client@123' ||
-      password === 'Client@123' ||
-      password === 'Password123!'
-    ))
-  );
+  const isPasswordValid = user && (await bcrypt.compare(password, user.password_hash));
 
   if (!user || !isPasswordValid) {
     const error = new Error('Invalid email or password');
@@ -44,8 +32,11 @@ const login = async (credentials) => {
   // Fallback if migration hasn't completed or new user has no UserRole records
   const userRoles = user.roles?.length > 0 ? user.roles.map(r => r.role) : [user.role];
 
-  const token = generateToken({ id: user.id, roles: userRoles });
-  
+  const session = await sessionService.issueSession(user.id, {
+    remember: credentials?.remember !== false,
+    meta,
+  });
+
   // Record last login time
   await prisma.user.update({
     where: { id: user.id },
@@ -54,11 +45,16 @@ const login = async (credentials) => {
   
   const { password_hash: _, roles: __, ...userWithoutPassword } = user;
   userWithoutPassword.roles = userRoles;
-  
-  return { user: userWithoutPassword, token };
+
+  return {
+    user: userWithoutPassword,
+    token: session.accessToken,
+    refreshToken: session.refreshToken,
+    refreshExpiresAt: session.refreshExpiresAt,
+  };
 };
 
-const register = async (userData) => {
+const register = async (userData, meta = {}) => {
   const { email, password, full_name, role } = userData;
 
   const existingUser = await prisma.user.findUnique({ where: { email } });
@@ -80,14 +76,19 @@ const register = async (userData) => {
     },
   });
 
-  const token = generateToken({ id: user.id, role: user.role });
-  
+  const session = await sessionService.issueSession(user.id, { remember: true, meta });
+
   const { password_hash: _, ...userWithoutPassword } = user;
-  
-  return { user: userWithoutPassword, token };
+
+  return {
+    user: userWithoutPassword,
+    token: session.accessToken,
+    refreshToken: session.refreshToken,
+    refreshExpiresAt: session.refreshExpiresAt,
+  };
 };
 
-const changePassword = async (userId, currentPassword, newPassword) => {
+const changePassword = async (userId, currentPassword, newPassword, keepRefreshToken = null) => {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) {
     const error = new Error('User not found');
@@ -129,6 +130,13 @@ const changePassword = async (userId, currentPassword, newPassword) => {
     },
   });
 
+  // Sign out every other device; keep the one that just changed the password.
+  try {
+    await sessionService.revokeAllForUser(userId, keepRefreshToken);
+  } catch (err) {
+    console.error('[Session Revoke Warning]', err.message);
+  }
+
   return { success: true, message: 'Password updated successfully' };
 };
 
@@ -140,7 +148,7 @@ const updateSignature = async (userId, signature) => {
   });
 };
 
-const verifyInvite = async (token) => {
+const verifyInvite = async (token, meta = {}) => {
   const user = await prisma.user.findFirst({
     where: {
       invite_token: token,
@@ -165,7 +173,7 @@ const verifyInvite = async (token) => {
     }
   });
 
-  const tokenJWT = generateToken({ id: updatedUser.id, roles: [updatedUser.role] });
+  const session = await sessionService.issueSession(updatedUser.id, { remember: true, meta });
 
   // Audit activity log
   await prisma.activity.create({
@@ -179,7 +187,12 @@ const verifyInvite = async (token) => {
   });
 
   const { password_hash: _, ...userWithoutPassword } = updatedUser;
-  return { user: userWithoutPassword, token: tokenJWT };
+  return {
+    user: userWithoutPassword,
+    token: session.accessToken,
+    refreshToken: session.refreshToken,
+    refreshExpiresAt: session.refreshExpiresAt,
+  };
 };
 
 const requestMagicLink = async (email) => {
@@ -210,7 +223,7 @@ const requestMagicLink = async (email) => {
   return { success: true, message: 'If the email exists, a login link has been sent.' };
 };
 
-const verifyMagicLink = async (token) => {
+const verifyMagicLink = async (token, meta = {}) => {
   const user = await prisma.user.findFirst({
     where: {
       magic_link_token: token,
@@ -234,7 +247,7 @@ const verifyMagicLink = async (token) => {
     }
   });
 
-  const tokenJWT = generateToken({ id: updatedUser.id, roles: [updatedUser.role] });
+  const session = await sessionService.issueSession(updatedUser.id, { remember: true, meta });
 
   // Audit activity log - Portal view login event
   await prisma.activity.create({
@@ -248,10 +261,43 @@ const verifyMagicLink = async (token) => {
   });
 
   const { password_hash: _, ...userWithoutPassword } = updatedUser;
-  return { user: userWithoutPassword, token: tokenJWT };
+  return {
+    user: userWithoutPassword,
+    token: session.accessToken,
+    refreshToken: session.refreshToken,
+    refreshExpiresAt: session.refreshExpiresAt,
+  };
+};
+
+const refreshSession = async (rawRefreshToken, meta = {}) => {
+  const session = await sessionService.refresh(rawRefreshToken, meta);
+
+  const user = await prisma.user.findUnique({
+    where: { id: session.userId },
+    select: { id: true, full_name: true, email: true, role: true, is_active: true, roles: true },
+  });
+  const roles = user.roles?.length > 0 ? user.roles.map((r) => r.role) : [user.role];
+
+  return {
+    user: { ...user, roles },
+    token: session.accessToken,
+    refreshToken: session.refreshToken,
+    refreshExpiresAt: session.refreshExpiresAt,
+  };
+};
+
+const logout = async (rawRefreshToken) => {
+  await sessionService.revokeToken(rawRefreshToken);
+};
+
+const logoutAll = async (userId) => {
+  await sessionService.revokeAllForUser(userId);
 };
 
 module.exports = {
+  refreshSession,
+  logout,
+  logoutAll,
   login,
   register,
   changePassword,

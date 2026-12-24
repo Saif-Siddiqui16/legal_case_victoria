@@ -1,9 +1,10 @@
 const jwt = require('jsonwebtoken');
-const { JWT_SECRET, JWT_EXPIRE } = require('../config/env');
+const { JWT_SECRET, ACCESS_TOKEN_EXPIRE } = require('../config/env');
 
+// Short-lived access token (default 15 minutes). Long sessions come from refresh tokens.
 const generateToken = (payload) => {
   return jwt.sign(payload, JWT_SECRET, {
-    expiresIn: JWT_EXPIRE,
+    expiresIn: ACCESS_TOKEN_EXPIRE,
   });
 };
 

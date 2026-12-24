@@ -111,6 +111,7 @@ model User {
   signature             String? @db.Text
   generated_forms       GeneratedForm[]
   email_accounts        EmailAccount[]
+  refresh_tokens        RefreshToken[]
 
   // Verification & Magic link fields
   email_verified        Boolean  @default(false)
@@ -1119,3 +1120,24 @@ model CourtEFilingSubmission {
   @@map("court_efiling_submissions")
 }
 
+
+// Long-lived login sessions. Only a SHA-256 hash of the token is stored.
+model RefreshToken {
+  id             Int       @id @default(autoincrement())
+  user_id        Int
+  token_hash     String    @unique @db.VarChar(64)
+  family_id      String    @db.VarChar(64)
+  expires_at     DateTime
+  revoked_at     DateTime?
+  replaced_by_id Int?
+  user_agent     String?   @db.VarChar(255)
+  ip             String?   @db.VarChar(64)
+  created_at     DateTime  @default(now())
+
+  user           User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id], map: "idx_refresh_user")
+  @@index([family_id], map: "idx_refresh_family")
+  @@index([expires_at], map: "idx_refresh_expires")
+  @@map("refresh_tokens")
+}

@@ -5,6 +5,7 @@ const authSchema = {
     body: z.object({
       email: z.string().email(),
       password: z.string().min(4),
+      remember: z.boolean().optional(),
     }),
   }),
   register: z.object({

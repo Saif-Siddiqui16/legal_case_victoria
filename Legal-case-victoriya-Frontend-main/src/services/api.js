@@ -18,6 +18,132 @@ function buildQuery(params) {
   return s ? `?${s}` : '';
 }
 
+// ─────────────────────────────────────────────────────────
+//  SESSION (short access token + long-lived refresh token)
+// ─────────────────────────────────────────────────────────
+const TOKEN_KEY = 'vktori_token';        // short-lived access token (15 min)
+const REFRESH_KEY = 'vktori_refresh';    // refresh token (only when the API returns it in the body)
+const SESSION_KEY = 'vktori_session';    // marker: "a login exists on this device"
+const REMEMBER_KEY = 'vktori_remember';  // '1' = remember this device (7 days), '0' = shorter session
+
+export const SESSION_EXPIRED_EVENT = 'vktori:session-expired';
+
+export function saveSession({ token, refreshToken, remember } = {}) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
+  localStorage.setItem(SESSION_KEY, '1');
+  if (remember !== undefined) localStorage.setItem(REMEMBER_KEY, remember ? '1' : '0');
+}
+
+export function clearSession() {
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith('vktori_'))
+    .forEach((k) => localStorage.removeItem(k));
+}
+
+export function hasSession() {
+  return Boolean(localStorage.getItem(TOKEN_KEY) || localStorage.getItem(SESSION_KEY));
+}
+
+export function isRememberedDevice() {
+  return localStorage.getItem(REMEMBER_KEY) === '1';
+}
+
+// Endpoints where a 401 means "wrong credentials / bad link", not "token expired".
+const NO_REFRESH_ENDPOINTS = [
+  '/auth/login',
+  '/auth/refresh',
+  '/auth/logout',
+  '/auth/request-magic-link',
+  '/auth/verify-magic-link',
+  '/auth/verify-invite',
+];
+
+let refreshPromise = null;
+
+/**
+ * Get a new access token using the refresh token. Only one refresh runs at a time, so many
+ * parallel requests that all got a 401 share the same refresh call.
+ * Returns true on success, false if the session is really over.
+ */
+export function refreshSession() {
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    try {
+      const refreshToken = localStorage.getItem(REFRESH_KEY);
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', // needed when the refresh token travels as an httpOnly cookie
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      });
+
+      if (!response.ok) return false;
+
+      const json = await response.json();
+      const data = json?.data;
+      if (!data?.token) return false;
+
+      localStorage.setItem(TOKEN_KEY, data.token);
+      if (data.refresh_token) localStorage.setItem(REFRESH_KEY, data.refresh_token);
+      localStorage.setItem(SESSION_KEY, '1');
+      if (data.user) localStorage.setItem('vktori_user', JSON.stringify(data.user));
+      return true;
+    } catch {
+      // Network problem: don't treat it as an expired session.
+      return false;
+    } finally {
+      // allow the next refresh once this one has settled
+      setTimeout(() => { refreshPromise = null; }, 0);
+    }
+  })();
+
+  return refreshPromise;
+}
+
+function notifySessionExpired() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+}
+
+/**
+ * fetch() with the current access token. If the server answers 401 (token expired) it refreshes
+ * the session once and retries. If the refresh fails the user is told to log in again.
+ */
+async function fetchWithAuth(url, init = {}, { endpoint = '' } = {}) {
+  const send = () => {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const headers = { ...(init.headers || {}) };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const config = { ...init, headers };
+    if (endpoint.startsWith('/auth/')) config.credentials = 'include';
+    return fetch(url, config);
+  };
+
+  let response = await send();
+
+  const canRefresh =
+    response.status === 401 &&
+    hasSession() &&
+    !NO_REFRESH_ENDPOINTS.some((p) => endpoint.startsWith(p));
+
+  if (canRefresh) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      response = await send();
+    } else {
+      notifySessionExpired();
+      const error = new Error('Your session has expired. Please log in again.');
+      error.status = 401;
+      error.sessionExpired = true;
+      throw error;
+    }
+  }
+  return response;
+}
+
 const requestCache = new Map();
 const CACHE_DURATION = 4000;
 
@@ -41,17 +167,11 @@ async function request(endpoint, options = {}) {
   }
 
   const promise = (async () => {
-    const token = localStorage.getItem('vktori_token');
-    
     const headers = {
       ...options.headers,
     };
     if (!isFormData) {
       headers['Content-Type'] = headers['Content-Type'] || 'application/json';
-    }
-
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const config = {
@@ -63,8 +183,9 @@ async function request(endpoint, options = {}) {
       config.body = JSON.stringify(config.body);
     }
 
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, config);
-    
+    // Adds the access token and transparently refreshes it on a 401.
+    const response = await fetchWithAuth(`${API_BASE_URL}${endpoint}`, config, { endpoint });
+
     const contentType = response.headers.get('content-type') || '';
     const isBinary = options.responseType === 'blob' || 
       contentType.includes('application/pdf') || 
@@ -144,16 +265,11 @@ async function request(endpoint, options = {}) {
 }
 
 async function requestBlob(endpoint, options = {}) {
-  const token = localStorage.getItem('vktori_token');
-  const headers = {
-    ...options.headers,
-  };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
   const config = {
     ...options,
-    headers,
+    headers: { ...options.headers },
   };
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, config);
+  const response = await fetchWithAuth(`${API_BASE_URL}${endpoint}`, config, { endpoint });
   if (!response.ok) {
     let msg = `Request failed (${response.status})`;
     try {
@@ -183,9 +299,16 @@ export const authAPI = {
     },
   }),
   getMe: () => request('/auth/me'),
+  // Ends this device's session on the server (the refresh token is revoked).
+  logout: () => request('/auth/logout', {
+    method: 'POST',
+    body: { refresh_token: localStorage.getItem(REFRESH_KEY) || undefined },
+  }),
+  logoutAll: () => request('/auth/logout-all', { method: 'POST' }),
   changePassword: (body) => request('/auth/change-password', {
     method: 'PATCH',
-    body,
+    // lets the server keep THIS device signed in while ending all the others
+    body: { ...body, refresh_token: localStorage.getItem(REFRESH_KEY) || undefined },
   }),
   // Phase 2A Passwordless Magic Link methods
   requestMagicLink: (email) => request('/auth/request-magic-link', {
@@ -497,34 +620,26 @@ const api = {
       reorder: (modules) => request('/settings/intake-modules/reorder', { method: 'PUT', body: { modules } }),
     },
     uploadLogo: (formData) => {
-      const token = localStorage.getItem('vktori_token');
-      return fetch(`${API_BASE_URL}/settings/company-profile/logo`, {
+      return fetchWithAuth(`${API_BASE_URL}/settings/company-profile/logo`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
         body: formData
-      }).then(r => r.json());
+      }, { endpoint: '/settings/company-profile/logo' }).then(r => r.json());
     },
     uploadLetterhead: (formData) => {
-      const token = localStorage.getItem('vktori_token');
-      return fetch(`${API_BASE_URL}/settings/company-profile/letterhead`, {
+      return fetchWithAuth(`${API_BASE_URL}/settings/company-profile/letterhead`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
         body: formData
-      }).then(r => r.json());
+      }, { endpoint: '/settings/company-profile/letterhead' }).then(r => r.json());
     },
     removeLogo: () => {
-      const token = localStorage.getItem('vktori_token');
-      return fetch(`${API_BASE_URL}/settings/company-profile/logo`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      }).then(r => r.json());
+      return fetchWithAuth(`${API_BASE_URL}/settings/company-profile/logo`, {
+        method: 'DELETE'
+      }, { endpoint: '/settings/company-profile/logo' }).then(r => r.json());
     },
     removeLetterhead: () => {
-      const token = localStorage.getItem('vktori_token');
-      return fetch(`${API_BASE_URL}/settings/company-profile/letterhead`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      }).then(r => r.json());
+      return fetchWithAuth(`${API_BASE_URL}/settings/company-profile/letterhead`, {
+        method: 'DELETE'
+      }, { endpoint: '/settings/company-profile/letterhead' }).then(r => r.json());
     },
     exportFirmData: () => request('/settings/export-firm-data'),
     runBackup: () => request('/settings/run-backup', { method: 'POST' }),
@@ -546,12 +661,10 @@ const api = {
     listTemplates: (params) => request(`/court-forms/templates${buildQuery(params)}`),
     getTemplate: (id) => request(`/court-forms/templates/${id}`),
     uploadTemplate: (formData) => {
-      const token = localStorage.getItem('vktori_token');
-      return fetch(`${API_BASE_URL}/court-forms/templates/upload`, {
+      return fetchWithAuth(`${API_BASE_URL}/court-forms/templates/upload`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
         body: formData
-      }).then(r => r.json());
+      }, { endpoint: '/court-forms/templates/upload' }).then(r => r.json());
     },
     saveMappings: (id, mappings) => request(`/court-forms/templates/${id}/mappings`, { method: 'POST', body: { mappings } }),
     deleteTemplate: (id) => request(`/court-forms/templates/${id}`, { method: 'DELETE' }),

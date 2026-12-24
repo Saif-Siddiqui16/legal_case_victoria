@@ -10,6 +10,7 @@ const server = http.createServer(app);
 try {
   require('./modules/tasks/tasks.cron');
   require('./modules/calendar/calendar.cron');
+  require('./modules/auth/session.cron');
 } catch (cronErr) {
   console.error('[Cron Init Error]', cronErr);
 }

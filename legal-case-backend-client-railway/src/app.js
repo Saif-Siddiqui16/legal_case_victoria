@@ -13,6 +13,8 @@ const compression = require('compression');
 dotenv.config();
 
 const app = express();
+// Railway sits behind one proxy; this makes req.ip the real client IP (used by rate limits).
+app.set('trust proxy', 1);
 app.use(compression());
 
 // Middleware
